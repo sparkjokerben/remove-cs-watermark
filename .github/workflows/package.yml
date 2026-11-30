@@ -1,0 +1,107 @@
+name: package
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-cli:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --frozen --group build
+      - run: uv run --group build pyinstaller --noconfirm --clean --onefile --name remove-cs-watermark --collect-data remove_cs_watermark packaging/cli_entry.py
+      - run: ./dist/remove-cs-watermark --help
+      - run: uv run --group build python packaging/make_fixture.py watermarked.png
+      - run: ./dist/remove-cs-watermark watermarked.png -o smoke-out
+      - run: test -f "smoke-out/watermarked_无水印.png"
+      - run: tar -czf remove-cs-watermark-linux-x86_64.tar.gz -C dist remove-cs-watermark
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: linux-cli
+          path: remove-cs-watermark-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  windows-gui:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --frozen --group build --group gui
+      - run: uv run --group build --group gui pyinstaller --noconfirm --clean --onefile --windowed --name RemoveCSWatermark --collect-data remove_cs_watermark --collect-all tkinterdnd2 packaging/windows_gui.py
+      - name: Self-test
+        run: |
+          $p = Start-Process -FilePath ".\dist\RemoveCSWatermark.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - name: GUI smoke test
+        run: |
+          $p = Start-Process -FilePath ".\dist\RemoveCSWatermark.exe" -ArgumentList "--gui-smoke-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - run: Compress-Archive -Path dist\RemoveCSWatermark.exe, README.md -DestinationPath RemoveCSWatermark-Windows-x64.zip -Force
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: windows-gui
+          path: RemoveCSWatermark-Windows-x64.zip
+          if-no-files-found: error
+
+  macos-cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --frozen --group build
+      - run: uv run --group build pyinstaller --noconfirm --clean --onefile --name remove-cs-watermark --collect-data remove_cs_watermark packaging/cli_entry.py
+      - run: ./dist/remove-cs-watermark --help
+      - run: uv run --group build python packaging/make_fixture.py watermarked.png
+      - run: ./dist/remove-cs-watermark watermarked.png -o smoke-out
+      - run: test -f "smoke-out/watermarked_无水印.png"
+      - run: tar -czf remove-cs-watermark-macos-${{ matrix.arch }}.tar.gz -C dist remove-cs-watermark
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: macos-cli-${{ matrix.arch }}
+          path: remove-cs-watermark-macos-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux-cli, windows-gui, macos-cli]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          path: artifacts
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file packaging/RELEASE_NOTES.md
+          gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber

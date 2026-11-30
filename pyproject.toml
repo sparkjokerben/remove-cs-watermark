@@ -19,3 +19,11 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/remove_cs_watermark"]
+
+[dependency-groups]
+build = [
+    "pyinstaller>=6.22.3",
+]
+gui = [
+    "tkinterdnd2>=0.7.0",
+]
